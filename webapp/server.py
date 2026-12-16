@@ -771,10 +771,12 @@ def get_sample_result_bundle(sample_or_job_id):
     with DB_LOCK:
         conn = sqlite3.connect(JOBS_DB)
         conn.row_factory = dict_factory
-        if str(sample_or_job_id).isdigit():
+        job = conn.execute(
+            "SELECT * FROM jobs WHERE sample_id = ? ORDER BY id DESC LIMIT 1",
+            (str(sample_or_job_id),),
+        ).fetchone()
+        if not job and str(sample_or_job_id).isdigit():
             job = conn.execute("SELECT * FROM jobs WHERE id = ?", (int(sample_or_job_id),)).fetchone()
-        else:
-            job = conn.execute("SELECT * FROM jobs WHERE sample_id = ? ORDER BY id DESC LIMIT 1", (sample_or_job_id,)).fetchone()
         conn.close()
     if not job:
         return None
@@ -831,16 +833,19 @@ def _render_dict_table(rows, empty_msg="無資料"):
     return f"<table><thead><tr>{th}</tr></thead><tbody>{''.join(trs)}</tbody></table>"
 
 
-def _parse_kraken2_top_species(outdir, limit=15):
+def _parse_kraken2_top_species(outdir, sample_id=None, limit=15):
     k2_dirs = []
     if outdir:
         k2_dirs.append(os.path.join(outdir, "kraken2"))
-    k2_dirs.append(os.path.join(ROOT_DIR, "clean_results", "kraken2"))
+    if sample_id == "sample_001":
+        k2_dirs.append(os.path.join(ROOT_DIR, "clean_results", "kraken2"))
     sections = []
     for k2_dir in k2_dirs:
         if not os.path.isdir(k2_dir):
             continue
-        reports = sorted(glob.glob(os.path.join(k2_dir, "*.report*")))
+        reports = sorted(glob.glob(os.path.join(k2_dir, "library.*.report*")))
+        if not reports:
+            reports = sorted(glob.glob(os.path.join(k2_dir, "*.report*")))
         if not reports:
             continue
         for rp in reports[:4]:
@@ -849,24 +854,39 @@ def _parse_kraken2_top_species(outdir, limit=15):
                 with open(rp, encoding="utf-8", errors="replace") as f:
                     for line in f:
                         parts = line.rstrip("\n").split("\t")
-                        if len(parts) < 6:
+                        if len(parts) >= 8:
+                            pct = parts[0].strip()
+                            clade = int(parts[1].strip())
+                            direct = int(parts[2].strip())
+                            dmin = int(parts[4].strip())
+                            rank = parts[5].strip()
+                            taxid = parts[6].strip()
+                            name = parts[7].strip()
+                            has_dmin = True
+                        elif len(parts) >= 6:
+                            pct = parts[0].strip()
+                            clade = int(parts[1].strip())
+                            direct = int(parts[2].strip())
+                            dmin = 0
+                            rank = parts[3].strip()
+                            taxid = parts[4].strip()
+                            name = parts[5].strip()
+                            has_dmin = False
+                        else:
                             continue
-                        rank = parts[3].strip()
                         if rank != "S":
                             continue
-                        pct = parts[0].strip()
-                        clade = int(parts[1].strip())
-                        direct = int(parts[2].strip())
-                        taxid = parts[4].strip()
-                        name = parts[5].strip()
                         if clade > 0:
-                            rows.append({
+                            row = {
                                 "物種": name,
                                 "TaxID": taxid,
                                 "比例 (%)": pct,
                                 "Clade Reads": f"{clade:,}",
                                 "Direct Reads": f"{direct:,}",
-                            })
+                            }
+                            if has_dmin:
+                                row["Distinct Minimizers"] = f"{dmin:,}"
+                            rows.append(row)
             except Exception:
                 continue
             rows.sort(key=lambda r: int(r["Clade Reads"].replace(",", "")), reverse=True)
@@ -903,7 +923,7 @@ def build_full_report_html(sample_or_job_id, auto_print=False):
             if m:
                 sankey_svg = m.group(0)
 
-    k2_html = _parse_kraken2_top_species(job.get("outdir"))
+    k2_html = _parse_kraken2_top_species(job.get("outdir"), sample_id=sid)
     auto_js = "window.addEventListener('load', () => setTimeout(() => window.print(), 350));" if auto_print else ""
 
     return f"""<!DOCTYPE html>

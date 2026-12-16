@@ -343,7 +343,7 @@ document.getElementById('skRanks').addEventListener('change',drawSankey);
 ['barReport','barTop','barHuman'].forEach(id=>document.getElementById(id).addEventListener('change',drawBar));
 ['tblSearch','tblMin','tblBoth','tblNoContam'].forEach(id=>document.getElementById(id).addEventListener('input',drawTable));
 drawSankey(); drawHeat(); drawBar(); drawTable();
-window.addEventListener('resize',()=>{['qcBar','clsBar','sankey','heat','barPlot'].forEach(id=>{const el=document.getElementById(id);if(el&&el.data)try{Plotly.Plots.resize(el);}catch(e){}});});
+window.addEventListener('resize',()=>{['qcBar','clsBar','sankey','heatmap','topBar'].forEach(id=>{const el=document.getElementById(id);if(el&&el.data)try{Plotly.Plots.resize(el);}catch(e){}});});
 </script></body></html>
 '''
 

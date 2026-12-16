@@ -22,6 +22,7 @@ if [[ ! -f "$REF_DIR/human-masked.fa.gz" || ! -f "$DB_DIR/viral_refseq_prot/vira
     if [[ -n "$ZENODO_SHA256" ]]; then
       echo "$ZENODO_SHA256  $TMP_TAR" | sha256sum -c -
     fi
+    mkdir -p /tmp/zenodo_extract
     tar -xzf "$TMP_TAR" -C /tmp/zenodo_extract
     cp -rn /tmp/zenodo_extract/references/* "$REF_DIR/" || true
     cp -rn /tmp/zenodo_extract/databases/* "$DB_DIR/" || true

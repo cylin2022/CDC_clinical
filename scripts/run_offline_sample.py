@@ -40,6 +40,11 @@ TSO_MOTIFS = (
 )
 
 
+def has_tso_motif(seq):
+    u = seq.upper()
+    return any(m in u for m in TSO_MOTIFS)
+
+
 def update_progress(outdir, stage, pct, message, extra=None):
     os.makedirs(outdir, exist_ok=True)
     payload = {
@@ -174,7 +179,7 @@ def select_panel_refs(k2_reports, panel_dir, max_refs=12):
 def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, threads, use_shm_tmp=False):
     """Build sample-specific offline competitive reference (human + matched panel refs) and map."""
     if not selected_refs:
-        return [], {}
+        return [], {}, {}
 
     work_tmp = os.path.join("/dev/shm", f"cdc_comp_{os.getpid()}") if use_shm_tmp else os.path.join(outdir, "tmp")
     os.makedirs(work_tmp, exist_ok=True)
@@ -204,6 +209,7 @@ def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, t
     ref_names = {f"TAX_{tid}": name for tid, name, _ in selected_refs}
     species_rows = []
     map_overview = {}
+    unmapped_read_ids = {}
 
     for lib_label, fq in libs_clean:
         if not os.path.exists(fq):
@@ -219,6 +225,7 @@ def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, t
             stdin=subprocess.PIPE, text=True,
         )
         counts = {"total": 0, "unmapped": 0, "human": 0, "nonhuman": 0}
+        unmapped_ids = set()
         sp_reads = collections.Counter()
         sp_q20 = collections.Counter()
 
@@ -235,6 +242,7 @@ def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, t
             counts["total"] += 1
             if flag & 0x4:
                 counts["unmapped"] += 1
+                unmapped_ids.add(fields[0])
                 continue
             rname = fields[2]
             if rname.startswith("HUMAN|"):
@@ -269,6 +277,7 @@ def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, t
             sp_cov[tag]["depth_sum"] += md * ln
 
         map_overview[lib_label] = counts
+        unmapped_read_ids[lib_label] = unmapped_ids
         for tid, name, _ in selected_refs:
             tag = f"TAX_{tid}"
             cv = sp_cov[tag]
@@ -300,7 +309,126 @@ def run_competitive_validation(libs_clean, selected_refs, human_fa_gz, outdir, t
             w = csv.DictWriter(f, fieldnames=list(species_rows[0].keys()), delimiter="\t")
             w.writeheader()
             w.writerows(species_rows)
-    return species_rows, map_overview
+    return species_rows, map_overview, unmapped_read_ids
+
+
+def run_unknown_viral_screen(
+    libs_clean, k2_dir, sample_id, unmapped_read_ids, dmnd_db, outdir, threads, max_reads=50000
+):
+    """Screen non-TSO, unmapped & Kraken2-unclassified reads against Viral RefSeq proteins via DIAMOND."""
+    hits_tsv = os.path.join(outdir, "unknown_viral_screen.tsv")
+    cols = ["qseqid", "sseqid", "pident", "aa_length", "evalue", "bitscore", "stitle"]
+
+    tmp_dir = os.path.join(outdir, "tmp")
+    os.makedirs(tmp_dir, exist_ok=True)
+    query_fa = os.path.join(tmp_dir, "unknown_for_diamond.fasta")
+
+    screened_reads = 0
+    tso_filtered = 0
+    with open(query_fa, "w") as out_fa:
+        for lib_label, fq in libs_clean:
+            if screened_reads >= max_reads or not os.path.exists(fq):
+                continue
+            k2_reads_gz = os.path.join(k2_dir, f"{sample_id}.{lib_label}.reads.kraken.gz")
+            if not os.path.exists(k2_reads_gz):
+                continue
+            u_ids = set()
+            with gzip.open(k2_reads_gz, "rt", errors="replace") as kf:
+                for line in kf:
+                    if line.startswith("U\t"):
+                        u_ids.add(line.split("\t", 2)[1])
+            if lib_label in unmapped_read_ids:
+                u_ids &= unmapped_read_ids[lib_label]
+            if not u_ids:
+                continue
+
+            with gzip.open(fq, "rt", errors="replace") as ff:
+                while screened_reads < max_reads:
+                    hdr = ff.readline()
+                    if not hdr:
+                        break
+                    seq = ff.readline().strip()
+                    ff.readline()
+                    ff.readline()
+                    rid = hdr[1:].strip().split()[0]
+                    if rid not in u_ids:
+                        continue
+                    if lib_label == "cDNA" and has_tso_motif(seq):
+                        tso_filtered += 1
+                        continue
+                    out_fa.write(f">{lib_label}|{rid}\n{seq}\n")
+                    screened_reads += 1
+
+    diamond_bin = shutil.which("diamond") or ("/usr/bin/diamond" if os.path.exists("/usr/bin/diamond") else None)
+    best_by_q = {}
+    strong_hits = []
+    diamond_executed = False
+    note = ""
+
+    if screened_reads == 0:
+        note = "No non-TSO unmapped Kraken2-unclassified reads to screen."
+    elif not diamond_bin:
+        note = "diamond binary not found; skipped unknown viral protein screening."
+    elif not os.path.exists(dmnd_db):
+        note = f"DIAMOND database not found at {dmnd_db}; skipped."
+    else:
+        raw_hits = hits_tsv + ".raw.tsv"
+        cmd = [
+            diamond_bin, "blastx",
+            "--db", dmnd_db,
+            "--query", query_fa,
+            "--sensitive",
+            "--evalue", "1e-5",
+            "--max-target-seqs", "3",
+            "--threads", str(threads),
+            "--outfmt", "6", "qseqid", "sseqid", "pident", "length", "evalue", "bitscore", "stitle",
+            "--out", raw_hits,
+        ]
+        subprocess.run(cmd, check=True)
+        diamond_executed = True
+        with open(raw_hits, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t", 6)
+                if len(parts) < 7:
+                    continue
+                qid, sid, pident, aln_len, evalue, bitscore, stitle = (
+                    parts[0], parts[1], float(parts[2]), int(parts[3]), float(parts[4]), float(parts[5]), parts[6]
+                )
+                if qid not in best_by_q or bitscore > best_by_q[qid]["bitscore"]:
+                    best_by_q[qid] = {
+                        "qseqid": qid,
+                        "sseqid": sid,
+                        "pident": pident,
+                        "aa_length": aln_len,
+                        "evalue": evalue,
+                        "bitscore": bitscore,
+                        "stitle": stitle,
+                    }
+        strong_hits = [h for h in best_by_q.values() if h["aa_length"] >= 50 and h["bitscore"] >= 50.0]
+        strong_hits.sort(key=lambda h: h["bitscore"], reverse=True)
+        if os.path.exists(raw_hits):
+            os.remove(raw_hits)
+        note = "Completed DIAMOND blastx viral protein screen."
+
+    with open(hits_tsv, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols, delimiter="\t")
+        w.writeheader()
+        w.writerows(strong_hits)
+
+    if os.path.exists(query_fa):
+        os.remove(query_fa)
+
+    summary = {
+        "screened_reads": screened_reads,
+        "tso_filtered": tso_filtered,
+        "diamond_executed": diamond_executed,
+        "diamond_any_hit_reads": len(best_by_q),
+        "diamond_strong_hit_reads": len(strong_hits),
+        "note": note,
+    }
+    with open(os.path.join(outdir, "unknown_screen_summary.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    return summary
 
 
 def _load_clinmeta_logo_html():
@@ -891,7 +1019,7 @@ def main():
     update_progress(args.outdir, "3/4 Competitive Validation", 75, "Running offline competitive reference mapping...")
     panel_dir = os.path.join(args.ref_dir, "pathogen_panel")
     selected_refs = select_panel_refs(k2_reports, panel_dir)
-    species_rows, map_overview = run_competitive_validation(
+    species_rows, map_overview, unmapped_read_ids = run_competitive_validation(
         libs_clean, selected_refs, os.path.join(args.ref_dir, "human-masked.fa.gz"),
         args.outdir, threads, use_shm_tmp=plan["use_shm_tmp"],
     )
@@ -910,8 +1038,13 @@ def main():
             break
     primary_finding = " + ".join(x[1] for x in seen_sp) if seen_sp else "No major pathogen above threshold"
 
-    # 4. Reports & Finalize
-    update_progress(args.outdir, "4/4 Reports", 92, "Generating reports...")
+    # 4. Unknown Viral Screen & Reports
+    update_progress(args.outdir, "4/4 Unknown Viral Screen & Reports", 86, "Running DIAMOND unknown viral protein screen...")
+    dmnd_db = os.path.join(args.db_dir, "viral_refseq_prot", "viral_refseq_prot.dmnd")
+    unk_summary = run_unknown_viral_screen(
+        libs_clean, k2_dir, args.sample_id, unmapped_read_ids, dmnd_db, args.outdir, threads
+    )
+    update_progress(args.outdir, "4/4 Reports", 94, "Generating reports...")
     write_simple_reports(args.sample_id, dehost_stats, species_rows, map_overview, args.outdir)
 
     summary = {
@@ -919,6 +1052,7 @@ def main():
         "specimen_type": args.specimen_type,
         "primary_finding": primary_finding,
         "dehost_stats": dehost_stats,
+        "unknown_screen": unk_summary,
     }
     with open(os.path.join(args.outdir, "sample_summary.json"), "w") as f:
         json.dump(summary, f, indent=2)

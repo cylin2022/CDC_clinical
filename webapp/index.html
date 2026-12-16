@@ -259,12 +259,7 @@
         <div id="rtab-tables" class="panel hidden">
           <h2>全序列判定快速閱讀摘要</h2>
           <div id="disp-summary-cards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:20px;"></div>
-          <div style="background:#eff6ff;border-left:4px solid #2563eb;padding:12px 16px;border-radius:6px;font-size:13px;line-height:1.6;margin-bottom:18px;color:#1e3a8a;">
-            <strong>💡 關於 <code>NonHost_Unmapped_K2_Classified</code>（約 569.8 萬條 cDNA 讀段，44.36%）之深度檢驗解析：</strong><br>
-            • <strong>非真實病原體（Kraken2 短 k-mer 假陽性）</strong>：本批序列約 85%（~480 萬 reads）在 Kraken2 中被指派為<em>變形菌門（Pseudomonadota）</em>。經調閱 <code>reads.kraken.gz</code> 逐讀段比對，發現每條 600~1,000 bp 讀段中 <strong>93%~97% 之序列皆未分類（k-mer 為 0）</strong>，僅末端或局部 15~30 bp 保守區（載體/引子殘留或超保守 rRNA）命中。經 minimap2 全基因組回貼確認覆蓋度皆 &lt;0.4%，證實為低複雜度/保守片段造成的演算法過度指派。<br>
-            • <strong>殘留宿主轉錄本</strong>：其餘約 15%（~87 萬 reads）為臨床檢體高度剪接（spliced）或遮蔽區內之微量人類 RNA 轉錄本。<br>
-            • <strong>臨床結論</strong>：確診之病原體維持為具高深度、全基因組 8 片段覆蓋之 <strong>Influenza A (H3N2)</strong> 及真菌 <strong>Candida albicans</strong>。
-          </div>
+          <div id="disp-k2-callout" class="hidden" style="background:#eff6ff;border-left:4px solid #2563eb;padding:12px 16px;border-radius:6px;font-size:13px;line-height:1.6;margin-bottom:18px;color:#1e3a8a;"></div>
           <h2>全序列互斥最終判定表</h2>
           <table id="disp-table"></table>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:24px;margin-bottom:8px;flex-wrap:wrap;gap:10px;">
@@ -725,8 +720,44 @@ async function loadSampleResult(sid) {
   document.getElementById('download-links').innerHTML = dl.join('');
 
   renderDispositionCards(res.disposition_rows, res.unknown_rows);
+  renderDispositionCallout(res.job, res.disposition_rows);
   renderDispositionTable('disp-table', res.disposition_rows);
   initUnknownTable(res.unknown_rows || []);
+}
+
+function renderDispositionCallout(job, dispRows) {
+  const el = document.getElementById('disp-k2-callout');
+  if (!el) return;
+  if (job && job.sample_id === 'sample_001') {
+    el.classList.remove('hidden');
+    el.innerHTML = `
+      <strong>💡 關於 <code>NonHost_Unmapped_K2_Classified</code>（約 569.8 萬條 cDNA 讀段，44.36%）之深度檢驗解析：</strong><br>
+      • <strong>非真實病原體（Kraken2 短 k-mer 假陽性）</strong>：本批序列約 85%（~480 萬 reads）在 Kraken2 中被指派為<em>變形菌門（Pseudomonadota）</em>。經調閱 <code>reads.kraken.gz</code> 逐讀段比對，發現每條 600~1,000 bp 讀段中 <strong>93%~97% 之序列皆未分類（k-mer 為 0）</strong>，僅末端或局部 15~30 bp 保守區（載體/引子殘留或超保守 rRNA）命中。經 minimap2 全基因組回貼確認覆蓋度皆 &lt;0.4%，證實為低複雜度/保守片段造成的演算法過度指派。<br>
+      • <strong>殘留宿主轉錄本</strong>：其餘約 15%（~87 萬 reads）為臨床檢體高度剪接（spliced）或遮蔽區內之微量人類 RNA 轉錄本。<br>
+      • <strong>臨床結論</strong>：確診之病原體維持為具高深度、全基因組 8 片段覆蓋之 <strong>Influenza A (H3N2)</strong> 及真菌 <strong>Candida albicans</strong>。
+    `;
+    return;
+  }
+  let bgReads = 0;
+  let bgPct = 0;
+  (dispRows || []).forEach(r => {
+    const cat = String(r.final_category || '');
+    if (cat === 'NonHost_Unmapped' || cat === 'NonHost_Unmapped_K2_Classified') {
+      bgReads += Number(r.reads || 0);
+      bgPct += Number(r.pct_of_total_raw || 0);
+    }
+  });
+  if (bgReads >= 10000 || bgPct >= 10) {
+    el.classList.remove('hidden');
+    el.innerHTML = `
+      <strong>💡 關於未比對／背景讀段（<code>NonHost_Unmapped</code> 共 ${bgReads.toLocaleString()} reads，佔總原始讀段 ${bgPct.toFixed(2)}%）：</strong><br>
+      • 此類未命中病原體參考面板之讀段，常見成因包括短保守 k-mer 造成的 Kraken2 過度指派、高度剪接之殘留宿主轉錄本，或 cDNA 建庫引子／接頭串接體。<br>
+      • <strong>判定原則</strong>：最終臨床病原體判定皆以「病原體競爭性回貼（覆蓋廣度、深度與 MAPQ≥20）」及「DIAMOND 未知病毒蛋白遠緣篩檢」結果為準。
+    `;
+  } else {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+  }
 }
 
 function renderDispositionCards(dispRows, unkRows) {
