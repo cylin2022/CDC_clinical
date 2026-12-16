@@ -6,6 +6,15 @@ Source code & `docker-compose.yml`: [https://github.com/cylin2022/CDC_clinical](
 
 ---
 
+## Hardware Requirements
+
+- **Memory (RAM)**: **≥ 128 GB** recommended for the full `Kraken2 PlusPF` (~117 GB) database (smaller custom runs or UI browsing can use less).
+- **Storage**: **≥ 200 GB** free SSD/NVMe space (`Kraken2 PlusPF` ~117 GB + Hostile human indices ~20 GB + DIAMOND/panel refs + sample outputs).
+- **CPU**: **16+ cores** recommended.
+- **Shared Memory (optional)**: `--shm-size=32g` enables `/dev/shm` RAM-backed indexing during competitive `minimap2` validation.
+
+---
+
 ## Quick Start
 
 Before starting, prepare a local workspace folder containing four subdirectories:
@@ -114,7 +123,7 @@ Once ready, open **`http://localhost:8080`** (or `http://<server-ip>:8080`) in y
 
 ---
 
-## Environment Variables & Requirements
+## Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -125,5 +134,3 @@ Once ready, open **`http://localhost:8080`** (or `http://<server-ip>:8080`) in y
 | `CDC_ZENODO_BUNDLE_SHA256` | `""` | Optional SHA256 checksum for Zenodo bundle |
 | `CDC_AUTO_DOWNLOAD_K2` | `false` | Auto-download Kraken2 PlusPF from AWS S3 |
 | `CDC_BUILD_THREADS` | `16` | Threads for startup index building |
-
-- **Hardware**: **≥ 128 GB RAM** (for full Kraken2 PlusPF), **≥ 200 GB SSD/NVMe**, **16+ CPU cores** (optional `--shm-size=32g` for RAM-backed temp indexing)
